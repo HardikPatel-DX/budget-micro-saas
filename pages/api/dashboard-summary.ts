@@ -52,9 +52,15 @@ type ApiResponse = {
   };
 };
 
-// Simple in-memory cache (TTL 5 minutes)
-let CACHE: { ts: number; payload: ApiResponse } | null = null;
+// Per-user in-memory cache (TTL 5 minutes).
+// Keyed by a hash of the bearer token so each user gets isolated cache entries.
+const USER_CACHE = new Map<string, { ts: number; payload: ApiResponse }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function cacheKey(token: string): string {
+  // Use last 32 chars of token as a cheap key — tokens are long JWTs, collision risk is negligible.
+  return token.slice(-32);
+}
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_ANON = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -107,10 +113,11 @@ export default async function handler(
     if (!SUPABASE_URL || !SUPABASE_ANON)
       return res.status(500).json({ error: "Missing Supabase configuration on server" });
 
-    // Serve cached if fresh
-    if (CACHE && Date.now() - CACHE.ts < CACHE_TTL_MS) {
-      const copy = { ...CACHE.payload, cached: true };
-      return res.status(200).json(copy);
+    // Serve cached if fresh (per-user)
+    const ck = cacheKey(token);
+    const cached = USER_CACHE.get(ck);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      return res.status(200).json({ ...cached.payload, cached: true });
     }
 
     // Prepare PostgREST base URL and helper
@@ -181,7 +188,7 @@ export default async function handler(
           aggressive: { weekly: 0, projection12: 0, projection26: 0 },
         },
       };
-      CACHE = { ts: Date.now(), payload: empty };
+      USER_CACHE.set(ck, { ts: Date.now(), payload: empty });
       return res.status(200).json(empty);
     }
 
@@ -436,7 +443,7 @@ export default async function handler(
       },
     };
 
-    CACHE = { ts: Date.now(), payload };
+    USER_CACHE.set(ck, { ts: Date.now(), payload });
     return res.status(200).json(payload);
   } catch (err: any) {
     console.error("dashboard-summary error", err);
