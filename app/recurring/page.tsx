@@ -42,8 +42,6 @@ export default function RecurringPage() {
           return;
         }
 
-        // NOTE: RLS is currently off in your DB, so this will read all rows.
-        // We will fix multi-user + RLS later, after CSV import pipeline is fully locked.
         const { data, error } = await supabase
           .from("recurring_summary")
           .select(
@@ -65,54 +63,68 @@ export default function RecurringPage() {
   }, [supabase]);
 
   return (
-    <main style={{ maxWidth: 980, margin: "0 auto", padding: 24, fontFamily: "system-ui, Arial" }}>
-      <h1 style={{ marginTop: 0 }}>Recurring</h1>
+    <main
+      id="main-content"
+      style={{ maxWidth: 980, margin: "0 auto", padding: 24, fontFamily: "system-ui, Arial" }}
+    >
+      <h1 style={{ marginTop: 0, marginBottom: 20 }}>Recurring expenses</h1>
 
-      {loading && <p>Loading…</p>}
+      {loading && (
+        <p role="status" aria-live="polite">
+          Loading…
+        </p>
+      )}
 
       {!loading && error && (
-        <div style={{ padding: 12, border: "1px solid #ddd", borderRadius: 8 }}>
-          <strong>Error</strong>
-          <div style={{ whiteSpace: "pre-wrap", marginTop: 8 }}>{error}</div>
+        <div
+          role="alert"
+          style={{ padding: 14, border: "1px solid #fca5a5", background: "#fef2f2", borderRadius: 8 }}
+        >
+          <strong>Error loading recurring data</strong>
+          <div style={{ whiteSpace: "pre-wrap", marginTop: 8, fontSize: 14, color: "#991b1b" }}>{error}</div>
         </div>
       )}
 
       {!loading && !error && (
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr>
-                <th style={th}>Payee</th>
-                <th style={th}>Typical</th>
-                <th style={th}>Occurrences</th>
-                <th style={th}>Frequency</th>
-                <th style={th}>Last</th>
-                <th style={th}>Next</th>
-                <th style={th}>Monthly Est</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={`${r.payee || "unknown"}-${i}`}>
-                  <td style={td}>{r.payee || "Unknown"}</td>
-                  <td style={td}>{fmt(r.typical_amount_cad)}</td>
-                  <td style={td}>{r.occurrences ?? ""}</td>
-                  <td style={td}>{r.inferred_frequency || ""}</td>
-                  <td style={td}>{r.last_observed_date || ""}</td>
-                  <td style={td}>{r.next_expected_date || ""}</td>
-                  <td style={td}>{fmt(r.estimated_monthly_cost)}</td>
-                </tr>
-              ))}
-
-              {rows.length === 0 && (
+          {rows.length === 0 ? (
+            <p style={{ color: "#6b7280" }}>
+              No recurring transactions detected yet. Upload more data to see patterns.
+            </p>
+          ) : (
+            <table
+              style={{ width: "100%", borderCollapse: "collapse" }}
+              aria-label="Recurring expenses"
+            >
+              <caption style={{ textAlign: "left", fontSize: 13, color: "#6b7280", marginBottom: 8, captionSide: "top" }}>
+                {rows.length} recurring expense{rows.length !== 1 ? "s" : ""} detected, sorted by monthly cost
+              </caption>
+              <thead>
                 <tr>
-                  <td style={td} colSpan={7}>
-                    No recurring rows found.
-                  </td>
+                  <th scope="col" style={th}>Payee</th>
+                  <th scope="col" style={{ ...th, textAlign: "right" }}>Typical (CAD)</th>
+                  <th scope="col" style={{ ...th, textAlign: "right" }}>Occurrences</th>
+                  <th scope="col" style={th}>Frequency</th>
+                  <th scope="col" style={th}>Last</th>
+                  <th scope="col" style={th}>Next</th>
+                  <th scope="col" style={{ ...th, textAlign: "right" }}>Monthly Est.</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={`${r.payee || "unknown"}-${i}`}>
+                    <td style={td}>{r.payee || "Unknown"}</td>
+                    <td style={{ ...td, textAlign: "right" }}>{fmt(r.typical_amount_cad)}</td>
+                    <td style={{ ...td, textAlign: "right" }}>{r.occurrences ?? "—"}</td>
+                    <td style={td}>{r.inferred_frequency || "—"}</td>
+                    <td style={td}>{r.last_observed_date || "—"}</td>
+                    <td style={td}>{r.next_expected_date || "—"}</td>
+                    <td style={{ ...td, textAlign: "right", fontWeight: 600 }}>{fmt(r.estimated_monthly_cost)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
     </main>
@@ -121,20 +133,23 @@ export default function RecurringPage() {
 
 function fmt(v: any) {
   const n = Number(v);
-  if (!Number.isFinite(n)) return "";
-  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  if (!Number.isFinite(n)) return "—";
+  return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 const th: React.CSSProperties = {
   textAlign: "left",
   fontSize: 12,
-  color: "#555",
-  borderBottom: "1px solid #ddd",
-  padding: "10px 8px",
+  fontWeight: 600,
+  color: "#374151",
+  borderBottom: "2px solid #e5e7eb",
+  padding: "10px 10px",
+  whiteSpace: "nowrap",
 };
 
 const td: React.CSSProperties = {
-  borderBottom: "1px solid #eee",
-  padding: "10px 8px",
-  fontSize: 13,
+  borderBottom: "1px solid #f3f4f6",
+  padding: "10px 10px",
+  fontSize: 14,
+  color: "#111827",
 };

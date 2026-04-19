@@ -163,18 +163,30 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: "Missing Supabase server env vars" }, { status: 500 });
     }
 
-    const headerKey =
-      req.headers.get("x-api-key") ||
-      req.headers.get("x-import-api-key") ||
-      req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
-      "";
+    const authHeader = req.headers.get("authorization") || "";
+    const apiKeyHeader = req.headers.get("x-api-key") || req.headers.get("x-import-api-key") || "";
 
     const body = (await req.json().catch(() => ({}))) as IncomingBody;
     const bodyKey = (body.importApiKey || body.apiKey || "").trim();
-    const providedKey = (headerKey || bodyKey).trim();
 
-    if (!IMPORT_API_KEY || providedKey !== IMPORT_API_KEY) {
-      return NextResponse.json({ ok: false, error: "Unauthorized (bad IMPORT_API_KEY)" }, { status: 401 });
+    // Resolve auth: Bearer token (user) takes priority over API key (admin/CLI)
+    let ownerId: string | null = null;
+
+    if (authHeader.startsWith("Bearer ")) {
+      const bearerToken = authHeader.slice(7);
+      // Verify token via Supabase and extract user ID
+      const serviceClient = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { persistSession: false } });
+      const { data: { user }, error: authErr } = await serviceClient.auth.getUser(bearerToken);
+      if (authErr || !user) {
+        return NextResponse.json({ ok: false, error: "Invalid or expired auth token" }, { status: 401 });
+      }
+      ownerId = user.id;
+    } else {
+      // Fall back to API key (CLI/automation use)
+      const providedKey = (apiKeyHeader || bodyKey).trim();
+      if (!IMPORT_API_KEY || providedKey !== IMPORT_API_KEY) {
+        return NextResponse.json({ ok: false, error: "Unauthorized: provide a Bearer token or valid x-api-key" }, { status: 401 });
+      }
     }
 
     const content = (body.content || "").toString();
@@ -243,6 +255,7 @@ export async function POST(req: Request) {
     }
 
     const supabase = createClient(SUPABASE_URL, SERVICE_ROLE, { auth: { persistSession: false } });
+    // ownerId may be null for API-key imports (admin mode, no RLS owner)
 
     // Load mappings once
     const { data: mappingRows, error: mapErr } = await supabase
@@ -327,6 +340,7 @@ export async function POST(req: Request) {
           date_parsed: iso,
           amount_num: amtNum,
           processed: true,
+          ...(ownerId ? { owner: ownerId } : {}),
         };
       })
       .filter(Boolean) as any[];

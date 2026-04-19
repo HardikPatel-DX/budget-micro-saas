@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { createClient } from "@supabase/supabase-js";
 
 type ImportResult = {
   ok: boolean;
@@ -7,37 +8,50 @@ type ImportResult = {
   error?: string;
 };
 
+function getSupabaseBrowserClient() {
+  if (typeof window === "undefined") return null;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !anon) return null;
+  return createClient(url, anon);
+}
+
 export default function UploadPage() {
+  const supabase = useMemo(() => getSupabaseBrowserClient(), []);
   const [file, setFile] = useState<File | null>(null);
-  const [apiKey, setApiKey] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
 
-  const canSubmit = useMemo(() => {
-    return !!file && apiKey.trim().length > 0 && !busy;
-  }, [file, apiKey, busy]);
-
-  async function onUpload() {
+  async function onUpload(e: React.FormEvent) {
+    e.preventDefault();
     if (!file) return;
 
     setBusy(true);
     setResult(null);
 
     try {
+      if (!supabase) {
+        setResult({ ok: false, status: 0, error: "Supabase client not available. Check environment variables." });
+        return;
+      }
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+
+      if (!token) {
+        setResult({ ok: false, status: 401, error: "Not signed in. Please sign in before uploading." });
+        return;
+      }
+
       const text = await file.text();
 
-      // MVP assumption: CSV file content gets posted as raw text.
-      // If your /api/import expects different shape, we will adapt after we see the error response.
       const res = await fetch("/api/import", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-api-key": apiKey.trim(),
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          filename: file.name,
-          content: text,
-        }),
+        body: JSON.stringify({ filename: file.name, content: text }),
       });
 
       const contentType = res.headers.get("content-type") || "";
@@ -50,7 +64,7 @@ export default function UploadPage() {
           ok: false,
           status: res.status,
           error: typeof payload === "string" ? payload : JSON.stringify(payload, null, 2),
-          data: typeof payload === "string" ? undefined : payload,
+          data: typeof payload === "object" ? payload : undefined,
         });
         return;
       }
@@ -64,74 +78,120 @@ export default function UploadPage() {
   }
 
   return (
-    <main style={{ maxWidth: 720, margin: "40px auto", padding: "0 16px", fontFamily: "system-ui, Arial" }}>
-      <h1 style={{ marginBottom: 8 }}>Upload statement (CSV)</h1>
-      <p style={{ marginTop: 0, color: "#444" }}>
-        MVP: upload a CSV file and send it to <code>/api/import</code>.
+    <main
+      id="main-content"
+      style={{ maxWidth: 720, margin: "40px auto", padding: "0 20px", fontFamily: "system-ui, Arial" }}
+    >
+      <h1 style={{ marginBottom: 6 }}>Upload bank statement</h1>
+      <p style={{ marginTop: 0, color: "#444", marginBottom: 24 }}>
+        Import a CSV from your bank. Transactions are linked to your account automatically.
       </p>
 
-      <section style={{ border: "1px solid #ddd", borderRadius: 10, padding: 16, marginTop: 16 }}>
-        <div style={{ marginBottom: 12 }}>
-          <label style={{ display: "block", fontWeight: 600, marginBottom: 6 }}>CSV file</label>
+      <form
+        onSubmit={onUpload}
+        aria-label="CSV upload form"
+        style={{ border: "1px solid #ddd", borderRadius: 10, padding: 20 }}
+      >
+        <div style={{ marginBottom: 16 }}>
+          <label
+            htmlFor="csv-file"
+            style={{ display: "block", fontWeight: 600, marginBottom: 8, fontSize: 14 }}
+          >
+            CSV file
+          </label>
           <input
+            id="csv-file"
             type="file"
-            accept=".csv,text/csv"
-            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            accept=".csv,text/csv,.tsv,text/tab-separated-values"
+            onChange={(e) => { setFile(e.target.files?.[0] || null); setResult(null); }}
+            aria-describedby="file-hint"
+            required
           />
-          {file ? (
-            <div style={{ marginTop: 8, fontSize: 13, color: "#333" }}>
-              Selected: <b>{file.name}</b> ({Math.round(file.size / 1024)} KB)
+          <p id="file-hint" style={{ fontSize: 12, color: "#6b7280", marginTop: 6 }}>
+            Supported: BMO-format CSV or TSV with columns Transaction Type, Date Posted,
+            Transaction Amount, Description.
+          </p>
+          {file && (
+            <div
+              aria-live="polite"
+              style={{ marginTop: 8, fontSize: 13, color: "#374151" }}
+            >
+              Selected: <strong>{file.name}</strong> ({Math.round(file.size / 1024)} KB)
             </div>
-          ) : null}
-        </div>
-
-        <div style={{ marginBottom: 12 }}>
-          <label style={{ display: "block", fontWeight: 600, marginBottom: 6 }}>IMPORT_API_KEY</label>
-          <input
-            type="password"
-            placeholder="Paste your IMPORT_API_KEY"
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            style={{ width: "100%", padding: 10, border: "1px solid #ccc", borderRadius: 8 }}
-          />
-          <div style={{ marginTop: 6, fontSize: 12, color: "#666" }}>
-            This is only for MVP testing. We will remove this once Auth is enforced.
-          </div>
+          )}
         </div>
 
         <button
-          onClick={onUpload}
-          disabled={!canSubmit}
+          type="submit"
+          disabled={!file || busy}
+          aria-busy={busy}
           style={{
-            padding: "10px 14px",
-            borderRadius: 10,
-            border: "1px solid #111",
-            background: canSubmit ? "#111" : "#999",
+            padding: "10px 20px",
+            borderRadius: 8,
+            border: "none",
+            background: !file || busy ? "#9ca3af" : "#1d4ed8",
             color: "#fff",
-            cursor: canSubmit ? "pointer" : "not-allowed",
+            fontSize: 14,
+            fontWeight: 600,
+            cursor: !file || busy ? "not-allowed" : "pointer",
           }}
         >
-          {busy ? "Uploading..." : "Upload and import"}
+          {busy ? "Uploading…" : "Upload and import"}
         </button>
-      </section>
+      </form>
 
-      {result ? (
-        <section style={{ marginTop: 16 }}>
-          <h2 style={{ marginBottom: 8 }}>Result</h2>
-          <div style={{ fontSize: 14, marginBottom: 8 }}>
-            Status: <b>{result.status}</b>, OK: <b>{String(result.ok)}</b>
+      {result && (
+        <section aria-live="polite" style={{ marginTop: 24 }}>
+          <h2 style={{ marginBottom: 10, fontSize: 18 }}>
+            {result.ok ? "Import successful" : "Import failed"}
+          </h2>
+
+          <div
+            role="status"
+            style={{
+              fontSize: 13,
+              marginBottom: 10,
+              padding: "8px 12px",
+              borderRadius: 8,
+              background: result.ok ? "#f0fdf4" : "#fef2f2",
+              border: `1px solid ${result.ok ? "#86efac" : "#fca5a5"}`,
+              color: result.ok ? "#166534" : "#991b1b",
+            }}
+          >
+            HTTP {result.status} — {result.ok ? "OK" : "Error"}
           </div>
-          {result.error ? (
-            <pre style={{ whiteSpace: "pre-wrap", background: "#f7f7f7", padding: 12, borderRadius: 10 }}>
+
+          {result.error && (
+            <pre
+              style={{
+                whiteSpace: "pre-wrap",
+                background: "#f9fafb",
+                padding: 14,
+                borderRadius: 8,
+                fontSize: 13,
+                border: "1px solid #e5e7eb",
+              }}
+            >
               {result.error}
             </pre>
-          ) : (
-            <pre style={{ whiteSpace: "pre-wrap", background: "#f7f7f7", padding: 12, borderRadius: 10 }}>
+          )}
+
+          {result.data && !result.error && (
+            <pre
+              style={{
+                whiteSpace: "pre-wrap",
+                background: "#f9fafb",
+                padding: 14,
+                borderRadius: 8,
+                fontSize: 13,
+                border: "1px solid #e5e7eb",
+              }}
+            >
               {JSON.stringify(result.data, null, 2)}
             </pre>
           )}
         </section>
-      ) : null}
+      )}
     </main>
   );
 }
